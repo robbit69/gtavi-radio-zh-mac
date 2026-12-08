@@ -1,0 +1,25 @@
+name: Build macOS arm64
+
+on:
+  push:
+    paths:
+      - macos/**
+      - app/src/main/cpp/**
+      - .github/workflows/build-macos.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash macos/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GTAVI-Radio-Subtitles-macOS-arm64
+          path: dist/macos/GTAVI-Radio-Subtitles-macOS-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
