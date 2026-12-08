@@ -7,13 +7,21 @@ on:
       - app/src/main/cpp/**
       - .github/workflows/build-macos.yml
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Hosted macOS runner
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26
+        default: macos-15-intel
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - run: bash macos/build.sh
