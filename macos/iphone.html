@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#050505">
+  <title>GTAVI 电台字幕</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 100% system-ui, sans-serif;
+      color: #f5f5f5;
+      background: #050505;
+    }
+    body {
+      margin: 0;
+      box-sizing: border-box;
+      min-height: 100vh;
+      min-height: 100dvh;
+      padding: max(18px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+               max(18px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+      display: grid;
+      grid-template-rows: auto 1fr;
+      gap: 2rem;
+    }
+    header { color: #a5a5a5; font-size: .85rem; text-align: center; }
+    main { align-self: center; text-align: center; overflow-wrap: anywhere; }
+    p { margin: 0 auto; max-width: 48rem; white-space: pre-wrap; }
+    #chinese { font-size: clamp(1.65rem, 6vmin, 3.3rem); font-weight: 650; line-height: 1.25; }
+    #original { color: #b9b9b9; font-size: clamp(1.05rem, 3.8vmin, 1.8rem); line-height: 1.4; }
+    p + p:not(:empty) { margin-top: .75em; }
+  </style>
+</head>
+<body>
+  <header id="status">正在连接 Mac…</header>
+  <main><p id="chinese"></p><p id="original"></p></main>
+  <script>
+    const statusLine = document.querySelector('#status');
+    const chinese = document.querySelector('#chinese');
+    const original = document.querySelector('#original');
+
+    function show(status, zh = '', text = '') {
+      if (statusLine.textContent !== status) statusLine.textContent = status;
+      if (chinese.textContent !== zh) chinese.textContent = zh;
+      if (original.textContent !== text) original.textContent = text;
+    }
+
+    async function refresh() {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2200);
+      try {
+        const response = await fetch('state', { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error('Subtitle feed unavailable');
+        const frame = await response.json();
+        show(frame.status, frame.chinese, frame.original);
+      } catch {
+        show('连接中断 · 请确认 Mac 已开启共享，并连接同一个 Wi-Fi');
+      } finally {
+        clearTimeout(timeout);
+        setTimeout(refresh, document.hidden ? 1000 : 250);
+      }
+    }
+    refresh();
+  </script>
+</body>
+</html>

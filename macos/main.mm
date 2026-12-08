@@ -1,16 +1,22 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <SystemConfiguration/SystemConfiguration.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #include "PolicePack.hpp"
 #include "Recognition.hpp"
+#include "SubtitleShare.hpp"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <stdexcept>
 
 namespace {
 
@@ -42,6 +48,54 @@ double monotonicSeconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+std::string lanAddress() {
+    NSDictionary* state = CFBridgingRelease(SCDynamicStoreCopyValue(nullptr, CFSTR("State:/Network/Global/IPv4")));
+    const char* primary = [state[@"PrimaryInterface"] UTF8String];
+    ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) != 0) return {};
+    std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> addresses(interfaces, freeifaddrs);
+    std::string fallback;
+    for (auto* iface = interfaces; iface; iface = iface->ifa_next) {
+        if (!iface->ifa_addr || iface->ifa_addr->sa_family != AF_INET ||
+            !(iface->ifa_flags & IFF_UP) || !(iface->ifa_flags & IFF_RUNNING) ||
+            std::strncmp(iface->ifa_name, "en", 2) != 0) continue;
+        char text[INET_ADDRSTRLEN];
+        const auto* address = reinterpret_cast<const sockaddr_in*>(iface->ifa_addr);
+        if (!inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)) || !desktop::isPrivateIPv4(text)) continue;
+        if (primary && std::strcmp(primary, iface->ifa_name) == 0) return text;
+        if (fallback.empty()) fallback = text;
+    }
+    return fallback;
+}
+
+NSURL* sharePage() { return [NSBundle.mainBundle URLForResource:@"iphone" withExtension:@"html"]; }
+
+std::string loadSharePage() {
+    NSURL* url = sharePage();
+    NSData* page = url ? [NSData dataWithContentsOfURL:url] : nil;
+    if (!page.length) throw std::runtime_error("无法加载手机字幕网页，请重新安装 App。");
+    return std::string(static_cast<const char*>(page.bytes), page.length);
+}
+
+void verifySharing() {
+    desktop::SubtitleShare server("127.0.0.1", "smoke-test", loadSharePage());
+    server.publish(R"({"chinese":"共享测试","original":"Sharing test"})");
+    NSTask* curl = [NSTask new];
+    NSPipe* output = [NSPipe pipe];
+    curl.executableURL = [NSURL fileURLWithPath:@"/usr/bin/curl"];
+    curl.arguments = @[@"--fail", @"--silent", @"--max-time", @"3", @"--noproxy", @"*",
+                       displayText(server.url() + "state")];
+    curl.standardOutput = output;
+    if (![curl launchAndReturnError:nullptr]) throw std::runtime_error("Could not start sharing check");
+    NSData* body = [output.fileHandleForReading readDataToEndOfFile];
+    [curl waitUntilExit];
+    NSDictionary* frame = [NSJSONSerialization JSONObjectWithData:body options:0 error:nullptr];
+    if (curl.terminationStatus || ![frame[@"chinese"] isEqual:@"共享测试"] ||
+        ![frame[@"original"] isEqual:@"Sharing test"]) {
+        throw std::runtime_error("Local subtitle sharing check failed");
+    }
+}
+
 } // namespace
 
 @interface AppController : NSObject <NSApplicationDelegate>
@@ -55,6 +109,13 @@ double monotonicSeconds() {
     NSButton* _listenButton;
     NSButton* _importButton;
     NSButton* _policeButton;
+    NSButton* _shareButton;
+    NSButton* _copyButton;
+    NSButton* _airDropButton;
+    NSSharingService* _airDrop;
+    NSURL* _shareURL;
+    NSDictionary* _publishedFrame;
+    std::unique_ptr<desktop::SubtitleShare> _share;
     AVAudioEngine* _audio;
     dispatch_queue_t _worker;
     dispatch_source_t _timer;
@@ -74,14 +135,14 @@ double monotonicSeconds() {
     appItem.submenu = appMenu;
     NSApp.mainMenu = menu;
 
-    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 350)
+    _window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 760, 380)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable |
                   NSWindowStyleMaskResizable
         backing:NSBackingStoreBuffered defer:NO];
     _window.title = @"GTAVI 电台字幕";
     _window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _window.backgroundColor = [NSColor colorWithWhite:0.055 alpha:1];
-    _window.contentMinSize = NSMakeSize(500, 240);
+    _window.contentMinSize = NSMakeSize(520, 280);
     _window.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
     _window.releasedWhenClosed = NO;
 
@@ -93,6 +154,9 @@ double monotonicSeconds() {
     _listenButton.keyEquivalent = @"\r";
     _policeButton = [NSButton checkboxWithTitle:@"警用电台" target:self action:@selector(togglePolice:)];
     _importButton = [NSButton buttonWithTitle:@"导入警用 ZIP…" target:self action:@selector(importPolice:)];
+    _shareButton = [NSButton checkboxWithTitle:@"共享字幕到 iPhone" target:self action:@selector(toggleSharing:)];
+    _copyButton = [NSButton buttonWithTitle:@"复制链接" target:self action:@selector(copySharingLink:)];
+    _airDropButton = [NSButton buttonWithTitle:@"隔空投送链接…" target:self action:@selector(airDropSharingLink:)];
 
     NSStackView* subtitles = [NSStackView stackViewWithViews:@[_primary, _secondary]];
     subtitles.orientation = NSUserInterfaceLayoutOrientationVertical;
@@ -103,26 +167,34 @@ double monotonicSeconds() {
     controls.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     controls.alignment = NSLayoutAttributeCenterY;
     controls.spacing = 16;
-    controls.translatesAutoresizingMaskIntoConstraints = NO;
+    NSStackView* sharing = [NSStackView stackViewWithViews:@[_shareButton, _copyButton, _airDropButton]];
+    sharing.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    sharing.alignment = NSLayoutAttributeCenterY;
+    sharing.spacing = 16;
+    NSStackView* actions = [NSStackView stackViewWithViews:@[controls, sharing]];
+    actions.orientation = NSUserInterfaceLayoutOrientationVertical;
+    actions.alignment = NSLayoutAttributeCenterX;
+    actions.spacing = 12;
+    actions.translatesAutoresizingMaskIntoConstraints = NO;
     _status.translatesAutoresizingMaskIntoConstraints = NO;
 
     NSView* content = _window.contentView;
     [content addSubview:subtitles];
     [content addSubview:_status];
-    [content addSubview:controls];
+    [content addSubview:actions];
     [NSLayoutConstraint activateConstraints:@[
         [subtitles.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:34],
         [subtitles.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-34],
         [_primary.widthAnchor constraintEqualToAnchor:subtitles.widthAnchor],
         [_secondary.widthAnchor constraintEqualToAnchor:subtitles.widthAnchor],
-        [subtitles.centerYAnchor constraintEqualToAnchor:content.centerYAnchor constant:-27],
+        [subtitles.centerYAnchor constraintEqualToAnchor:content.centerYAnchor constant:-41],
         [subtitles.topAnchor constraintGreaterThanOrEqualToAnchor:content.topAnchor constant:12],
         [subtitles.bottomAnchor constraintLessThanOrEqualToAnchor:_status.topAnchor constant:-14],
         [_status.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:24],
         [_status.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-24],
-        [_status.bottomAnchor constraintEqualToAnchor:controls.topAnchor constant:-14],
-        [controls.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
-        [controls.centerXAnchor constraintEqualToAnchor:content.centerXAnchor]
+        [_status.bottomAnchor constraintEqualToAnchor:actions.topAnchor constant:-14],
+        [actions.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-18],
+        [actions.centerXAnchor constraintEqualToAnchor:content.centerXAnchor]
     ]];
     [_primary setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh
                                        forOrientation:NSLayoutConstraintOrientationVertical];
@@ -137,7 +209,10 @@ double monotonicSeconds() {
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication*)application { return YES; }
 
-- (void)applicationWillTerminate:(NSNotification*)notification { [self stopWithStatus:@""]; }
+- (void)applicationWillTerminate:(NSNotification*)notification {
+    _share.reset();
+    [self stopWithStatus:@""];
+}
 
 - (void)refreshControls {
     BOOL installed = [NSFileManager.defaultManager fileExistsAtPath:
@@ -149,6 +224,9 @@ double monotonicSeconds() {
     _policeButton.enabled = installed && !_busy;
     _policeButton.state = installed && [NSUserDefaults.standardUserDefaults boolForKey:policeEnabledKey]
         ? NSControlStateValueOn : NSControlStateValueOff;
+    _shareButton.state = _share ? NSControlStateValueOn : NSControlStateValueOff;
+    _copyButton.enabled = _share != nullptr;
+    _airDropButton.enabled = _share != nullptr;
 }
 
 - (void)stopWithStatus:(NSString*)status {
@@ -168,11 +246,78 @@ double monotonicSeconds() {
     _primary.stringValue = @"";
     _secondary.stringValue = @"";
     _status.stringValue = status;
+    [self publishSharingState:status];
     [self refreshControls];
 }
 
 - (void)showError:(NSString*)message {
     _status.stringValue = message;
+    [self publishSharingState:message];
+}
+
+- (void)publishSharingState:(NSString*)status {
+    if (!_share) return;
+    NSDictionary* frame = @{@"status": status, @"chinese": _primary.stringValue,
+                            @"original": _secondary.stringValue};
+    if ([_publishedFrame isEqualToDictionary:frame]) return;
+    NSData* json = [NSJSONSerialization dataWithJSONObject:frame options:0 error:nullptr];
+    if (json.length) {
+        _share->publish(std::string(static_cast<const char*>(json.bytes), json.length));
+        _publishedFrame = frame;
+    }
+}
+
+- (void)shareAlert:(NSString*)message {
+    NSAlert* alert = [NSAlert new];
+    alert.messageText = @"共享字幕到 iPhone";
+    alert.informativeText = message;
+    [alert beginSheetModalForWindow:_window completionHandler:nil];
+}
+
+- (void)toggleSharing:(id)sender {
+    if (_share) {
+        _share.reset();
+        _shareURL = nil;
+        _publishedFrame = nil;
+    } else {
+        const auto address = lanAddress();
+        if (address.empty()) {
+            [self refreshControls];
+            [self shareAlert:@"请让 Mac 接入和 iPhone 相同的 Wi-Fi 或路由器，然后再开启共享。"];
+            return;
+        }
+        try {
+            _share = std::make_unique<desktop::SubtitleShare>(address, NSUUID.UUID.UUIDString.UTF8String,
+                loadSharePage());
+            _shareURL = [NSURL URLWithString:displayText(_share->url())];
+            [self publishSharingState:_audio ? @"正在监听 Mac 麦克风" : @"等待 Mac 开始监听"];
+        } catch (const std::exception& ex) {
+            [self shareAlert:displayText(ex.what())];
+        }
+    }
+    [self refreshControls];
+}
+
+- (void)copySharingLink:(id)sender {
+    if (!_shareURL) return;
+    NSPasteboard* pasteboard = NSPasteboard.generalPasteboard;
+    [pasteboard clearContents];
+    [pasteboard setString:_shareURL.absoluteString forType:NSPasteboardTypeString];
+    _copyButton.title = @"已复制";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        self->_copyButton.title = @"复制链接";
+    });
+}
+
+- (void)airDropSharingLink:(id)sender {
+    if (!_shareURL) return;
+    _airDrop = [NSSharingService sharingServiceNamed:NSSharingServiceNameSendViaAirDrop];
+    if (![_airDrop canPerformWithItems:@[_shareURL]]) {
+        [self copySharingLink:sender];
+        [self shareAlert:@"链接已复制，可以发到 iPhone 后用 Safari 打开。"];
+        return;
+    }
+    [_airDrop performWithItems:@[_shareURL]];
 }
 
 - (void)toggleListening:(id)sender {
@@ -331,6 +476,7 @@ double monotonicSeconds() {
     }
     _status.stringValue = [NSString stringWithFormat:@"%@ · %.0f dBFS · 识别 %.0f ms",
         state, frame.levelDb, frame.stepMs];
+    [self publishSharingState:state];
 }
 
 - (void)togglePolice:(id)sender {
@@ -407,10 +553,11 @@ int main(int argc, const char* argv[]) {
         if (argc > 1 && std::strcmp(argv[1], "--verify-packs") == 0) {
             try {
                 desktop::Recognition recognition(baseResources().fileSystemRepresentation, 48000);
+                verifySharing();
                 if (argc > 2) recognition.enablePolice(argv[2]);
                 recognition.update(monotonicSeconds());
                 if (argc > 2) recognition.disablePolice();
-                std::puts("Bundled packs opened successfully");
+                std::puts("Bundled packs and local subtitle sharing verified");
                 return 0;
             } catch (const std::exception& ex) {
                 std::fprintf(stderr, "%s\n", ex.what());

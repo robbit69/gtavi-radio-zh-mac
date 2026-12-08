@@ -27,6 +27,7 @@ fi
 
 mkdir -p "$contents/MacOS" "$contents/Resources/packs"
 cp "$source_dir/Info.plist" "$contents/Info.plist"
+cp "$source_dir/iphone.html" "$contents/Resources/iphone.html"
 for pack in radio music npc; do
     mkdir -p "$contents/Resources/packs/$pack"
     for entry in manifest.json fp_index.bin subtitles.sqlite; do

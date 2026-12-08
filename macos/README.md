@@ -8,6 +8,12 @@
 2. 把麦克风靠近游戏外放，或者在「系统设置 → 声音 → 输入」选择外接麦克风。打开 App，点击「开始监听」并允许麦克风访问。
 3. 要启用警用电台，从上游 [资源包发布页](https://github.com/cuicui-V5/gtavi-radio-zh-android/releases/tag/packs-v1.0.0) 下载 `police_pack.zip`，在窗口点击「导入警用 ZIP…」选择它。随后可以随时勾选或取消「警用电台」。警用库解压后占约 2.21 GB。
 
+## 用 iPhone 看字幕
+
+1. 让 iPhone 和 Mac 接入同一个 Wi-Fi 或路由器，在 Mac 上勾选「共享字幕到 iPhone」。如果 macOS 提示访问本地网络，选择允许。
+2. 点击「隔空投送链接…」，选中 iPhone 并接受链接。也可以点「复制链接」，发到 iPhone 后用 Safari 打开。同一个链接可以给多台 iPhone 使用。
+3. 在 Mac 上开始监听。网页会自动更新，只传送字幕和识别状态。关闭共享或退出 App 后，旧链接失效。Mac 换网络后，重新开启共享并发送新链接。
+
 ## 构建
 
 在装有 Xcode 或 Xcode Command Line Tools 的 Apple 芯片 Mac 上运行：

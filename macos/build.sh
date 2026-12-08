@@ -16,9 +16,9 @@ xcrun --sdk macosx clang++ -arch arm64 -mmacosx-version-min=12.0 -std=c++20 -O3 
     "$core/audfprint_extractor.cpp" "$core/fp_index.cpp" "$core/mic_array_dsp.cpp" \
     "$core/spectral_denoiser.cpp" "$core/conversation_engine.cpp" "$core/police_matcher.cpp" \
     "$core/tracker.cpp" "$core/recognition_session.cpp" \
-    "$root/macos/Recognition.cpp" "$root/macos/PolicePack.mm" "$root/macos/main.mm" \
+    "$root/macos/Recognition.cpp" "$root/macos/PolicePack.mm" "$root/macos/SubtitleShare.cpp" "$root/macos/main.mm" \
     -framework AppKit -framework Foundation -framework AVFoundation -framework AVFAudio \
-    -framework UniformTypeIdentifiers \
+    -framework UniformTypeIdentifiers -framework SystemConfiguration \
     -lsqlite3 -lz -o "$app/Contents/MacOS/GTAVIRadioSubtitles"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
