@@ -25,7 +25,7 @@ compile_executable() {
 
 executable="$app/Contents/MacOS/GTAVIRadioSubtitles"
 compile_executable arm64 "$executable"
-xcrun lipo -verify_arch arm64 "$executable"
+xcrun lipo "$executable" -verify_arch arm64
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
