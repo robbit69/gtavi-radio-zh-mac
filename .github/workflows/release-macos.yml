@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: Successful Build macOS arm64 run ID
+        description: Build macOS arm64 run ID
         required: true
         type: string
 
@@ -18,6 +18,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       GH_TOKEN: ${{ github.token }}
       BUILD_RUN_ID: ${{ inputs.build_run_id }}
@@ -30,10 +31,15 @@ jobs:
           [[ "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > build-run.json
           jq -e '
-            .conclusion == "success" and .head_branch == "master" and
+            .head_branch == "master" and
             .head_repository.full_name == env.GITHUB_REPOSITORY and
             .path == ".github/workflows/build-macos.yml"
           ' build-run.json
+          until jq -e '.status == "completed"' build-run.json >/dev/null; do
+            sleep 20
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" > build-run.json
+          done
+          jq -e '.conclusion == "success"' build-run.json
           sha=$(jq -r .head_sha build-run.json)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           gh run download "$BUILD_RUN_ID" -R "$GITHUB_REPOSITORY" -n GTAVI-Radio-Subtitles-macOS-arm64
