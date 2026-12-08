@@ -13,6 +13,10 @@
 
 </div>
 
+## macOS 版
+
+Apple 芯片 Mac 可直接用麦克风收音，在本机离线识别并显示双语字幕。警用电台支持导入和独立开关。安装与构建步骤见 [macOS 使用说明](macos/README.md)。
+
 ---
 
 ## 💡 项目缘起与特别致谢 (Credits & Acknowledgements)
